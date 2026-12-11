@@ -30,9 +30,12 @@
   var pendingNameAction = null;
   var renameMode = false;
   var toastTimer = null;
+  var lastSoundMoveCount = null;
+  var lastSoundStatus = null;
 
   // 增量渲染缓存
   var boardKind = null;
+  var boardPerspective = "p1";
   var stoneEls = {};
   var pieceEls = {};
   var hintSig = "";
@@ -192,6 +195,8 @@
     movesSig = "";
     chatSig = "";
     seatSig = "";
+    lastSoundMoveCount = null;
+    lastSoundStatus = null;
     $("#room-view").hidden = true;
     $("#home-view").hidden = false;
     if (push) history.pushState({ code: null }, "", appUrl(null));
@@ -206,6 +211,19 @@
     } else {
       chip.hidden = true;
     }
+  }
+
+  function updateSoundButton() {
+    var btn = $("#sound-btn");
+    if (!btn || !window.ChessSound) return;
+    var on = window.ChessSound.isEnabled();
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+    btn.setAttribute("aria-label", on ? "关闭音效" : "开启音效");
+    btn.title = on ? "关闭音效" : "开启音效";
+    var onIcon = $(".sound-on", btn);
+    var offIcon = $(".sound-off", btn);
+    if (onIcon) onIcon.toggleAttribute("hidden", !on);
+    if (offIcon) offIcon.toggleAttribute("hidden", on);
   }
 
   function requireName(action) {
@@ -530,7 +548,8 @@
         currentState = st;
         renderRoom();
       } else if (seatLivenessSig(st) !== seatSig) {
-        renderSeats(st);                              // 状态未变但有人离线/上线
+        if ((myRoleIn(st) || "spectator") !== role) renderRoom();   // 身份变化时同时翻转视角
+        else renderSeats(st);                                      // 状态未变但有人离线/上线
       }
       setSync(true);
     }).catch(function () {
@@ -619,6 +638,8 @@
     movesSig = "";
     chatSig = "";
     seatSig = "";
+    lastSoundMoveCount = null;
+    lastSoundStatus = null;
 
     $("#room-code").textContent = code;
     $("#home-view").hidden = true;
@@ -672,6 +693,28 @@
     return isFinite(v) && v > 0 ? v : 0;
   }
 
+  function syncSoundWithState(st) {
+    if (!window.ChessSound) return;
+    var count = safeCount(st.moveCount);
+    if (lastSoundMoveCount === null) {
+      lastSoundMoveCount = count;
+      lastSoundStatus = st.status;
+      return;
+    }
+    var prevStatus = lastSoundStatus;
+    if (st.status === "finished" && prevStatus !== "finished") {
+      window.ChessSound.play("finish");
+    } else if (count > lastSoundMoveCount) {
+      var kind = "move";
+      if (st.game === "xiangqi" && st.status === "playing" && Xiangqi.inCheck(st.board, st.turn)) kind = "check";
+      window.ChessSound.play(kind);
+    } else if (st.status === "playing" && prevStatus !== "playing") {
+      window.ChessSound.play("start");
+    }
+    lastSoundMoveCount = count;
+    lastSoundStatus = st.status;
+  }
+
   // 座位区单独渲染：座位是否离线由时间决定，状态未变化时也需要刷新
   function renderSeats(st) {
     if (!st) return;
@@ -696,6 +739,7 @@
   function renderRoom() {
     if (!currentState) return;
     var st = currentState;
+    syncSoundWithState(st);
     var game = st.game;
     role = myRoleIn(st) || "spectator";
     var isPlayer = role !== "spectator";
@@ -707,6 +751,14 @@
       : { p1: "黑棋 · 先手", p2: "白棋" };
 
     renderSeats(st);
+
+    var perspectiveBadge = $("#perspective-badge");
+    perspectiveBadge.hidden = !isPlayer;
+    if (isPlayer) {
+      perspectiveBadge.textContent = game === "xiangqi"
+        ? (role === "p2" ? "黑方视角" : "红方视角")
+        : (role === "p2" ? "白棋视角" : "黑棋视角");
+    }
 
     var moveCount = safeCount(st.moveCount);
     var turnLabel = "";
@@ -860,8 +912,16 @@
 
   /* ---------------- 棋盘：增量渲染 ---------------- */
 
+  // 逻辑坐标始终与引擎一致；显示坐标按本地角色旋转 180°，让己方始终在下方。
+  function perspectiveKey() { return role === "p2" ? "p2" : "p1"; }
+
+  function visualIndex(index, size) {
+    return boardPerspective === "p2" ? size - 1 - index : index;
+  }
+
   function resetBoard() {
     boardKind = null;
+    boardPerspective = "p1";
     stoneEls = {};
     pieceEls = {};
     hintSig = "";
@@ -872,9 +932,10 @@
   }
 
   function buildGomokuBoard() {
+    boardPerspective = perspectiveKey();
     var PAD = 30, SIZE = 15, span = 540, cell = span / (SIZE - 1);
     var parts = [];
-    parts.push('<svg viewBox="0 0 600 600" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="五子棋棋盘">');
+    parts.push('<svg viewBox="0 0 600 600" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="五子棋棋盘（' + (boardPerspective === "p2" ? "白棋视角" : "黑棋视角") + '）">');
     parts.push('<defs>' +
       '<linearGradient id="wood" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#f0d9a8"/><stop offset=".55" stop-color="#e6c68d"/><stop offset="1" stop-color="#d9b477"/></linearGradient>' +
       '<radialGradient id="bStone" cx="34%" cy="28%"><stop stop-color="#5d5b58"/><stop offset=".65" stop-color="#2b2927"/><stop offset="1" stop-color="#0d0d0c"/></radialGradient>' +
@@ -901,7 +962,8 @@
     parts.push('<g id="ghost-layer"></g>');
     for (var rr = 0; rr < SIZE; rr++) {
       for (var cc = 0; cc < SIZE; cc++) {
-        parts.push('<circle class="intersection" data-r="' + rr + '" data-c="' + cc + '" cx="' + (PAD + cc * cell).toFixed(2) + '" cy="' + (PAD + rr * cell).toFixed(2) + '" r="18"/>');
+        var vr = visualIndex(rr, SIZE), vc = visualIndex(cc, SIZE);
+        parts.push('<circle class="intersection" data-r="' + rr + '" data-c="' + cc + '" cx="' + (PAD + vc * cell).toFixed(2) + '" cy="' + (PAD + vr * cell).toFixed(2) + '" r="18"/>');
       }
     }
     parts.push('</svg>');
@@ -909,6 +971,7 @@
     var root = $("#board-container");
     root.innerHTML = parts.join("");
     root.dataset.kind = "gomoku";
+    root.dataset.perspective = boardPerspective;
     boardKind = "gomoku";
     stoneEls = {};
     pieceEls = {};
@@ -919,7 +982,7 @@
 
   function renderGomoku(st) {
     var root = $("#board-container");
-    if (boardKind !== "gomoku" || !$("#stones-layer", root)) buildGomokuBoard();
+    if (boardKind !== "gomoku" || boardPerspective !== perspectiveKey() || !$("#stones-layer", root)) buildGomokuBoard();
     var PAD = 30, SIZE = 15, cell = 540 / (SIZE - 1);
     var layer = $("#stones-layer", root);
 
@@ -928,13 +991,14 @@
       for (var c = 0; c < SIZE; c++) {
         var v = st.board[r][c];
         var key = r + "_" + c;
+        var vr = visualIndex(r, SIZE), vc = visualIndex(c, SIZE);
         var el = stoneEls[key];
         if (v) {
           if (!el) {
             el = document.createElementNS(SVGNS, "circle");
             el.setAttribute("class", "stone");
-            el.setAttribute("cx", (PAD + c * cell).toFixed(2));
-            el.setAttribute("cy", (PAD + r * cell).toFixed(2));
+            el.setAttribute("cx", (PAD + vc * cell).toFixed(2));
+            el.setAttribute("cy", (PAD + vr * cell).toFixed(2));
             el.setAttribute("r", "15.6");
             el.setAttribute("filter", "url(#stoneShadow)");
             layer.appendChild(el);
@@ -956,7 +1020,7 @@
     if (sig !== decorSig) {
       decorSig = sig;
       $("#decor-layer", root).innerHTML = lmOk
-        ? '<circle class="last-marker" cx="' + (PAD + lm.c * cell).toFixed(2) + '" cy="' + (PAD + lm.r * cell).toFixed(2) + '" r="7" fill="none" stroke="' +
+        ? '<circle class="last-marker" cx="' + (PAD + visualIndex(lm.c, SIZE) * cell).toFixed(2) + '" cy="' + (PAD + visualIndex(lm.r, SIZE) * cell).toFixed(2) + '" r="7" fill="none" stroke="' +
           (st.board[lm.r][lm.c] === 1 ? "#d9a86a" : "#a84134") + '" stroke-width="2"/>'
         : "";
     }
@@ -973,15 +1037,17 @@
     if (!layer) return;
     var PAD = 30, cell = 540 / 14;
     var fill = role === "p1" ? "#2b2927" : "#f2efe7";
-    layer.innerHTML = '<circle cx="' + (PAD + c * cell).toFixed(2) + '" cy="' + (PAD + r * cell).toFixed(2) + '" r="15" fill="' + fill + '" opacity=".42" pointer-events="none"/>';
+    var vr = visualIndex(r, 15), vc = visualIndex(c, 15);
+    layer.innerHTML = '<circle cx="' + (PAD + vc * cell).toFixed(2) + '" cy="' + (PAD + vr * cell).toFixed(2) + '" r="15" fill="' + fill + '" opacity=".42" pointer-events="none"/>';
   }
 
   function buildXiangqiBoard() {
+    boardPerspective = perspectiveKey();
     var MX = 48, MY = 50, CELL = 58;
     var x = function (c) { return MX + c * CELL; };
     var y = function (r) { return MY + r * CELL; };
     var p = [];
-    p.push('<svg viewBox="0 0 560 620" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="中国象棋棋盘">');
+    p.push('<svg viewBox="0 0 560 620" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="中国象棋棋盘（' + (boardPerspective === "p2" ? "黑方视角" : "红方视角") + '）">');
     p.push('<defs>' +
       '<linearGradient id="xwood" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#f1dcb2"/><stop offset=".55" stop-color="#e6c891"/><stop offset="1" stop-color="#d7ae70"/></linearGradient>' +
       '<linearGradient id="disc" x1="0" y1="0" x2="0.8" y2="1"><stop stop-color="#fff5de"/><stop offset="1" stop-color="#e8d2a6"/></linearGradient>' +
@@ -1006,15 +1072,18 @@
     [[0, 2], [7, 9]].forEach(function (q) {
       p.push('<path d="M' + x(3) + ' ' + y(q[0]) + 'L' + x(5) + ' ' + y(q[1]) + ' M' + x(5) + ' ' + y(q[0]) + 'L' + x(3) + ' ' + y(q[1]) + '" stroke="#7c5730" stroke-width="1.15" opacity=".9" fill="none"/>');
     });
-    p.push('<text x="' + x(2) + '" y="' + (y(4) + 37) + '" text-anchor="middle" font-size="24" font-family="KaiTi,STKaiti,serif" fill="#a47b44" opacity=".8" letter-spacing="10">楚河</text>');
-    p.push('<text x="' + x(6) + '" y="' + (y(4) + 37) + '" text-anchor="middle" font-size="24" font-family="KaiTi,STKaiti,serif" fill="#a47b44" opacity=".8" letter-spacing="10">漢界</text>');
+    var riverLeft = boardPerspective === "p2" ? "漢界" : "楚河";
+    var riverRight = boardPerspective === "p2" ? "楚河" : "漢界";
+    p.push('<text x="' + x(2) + '" y="' + (y(4) + 37) + '" text-anchor="middle" font-size="24" font-family="KaiTi,STKaiti,serif" fill="#a47b44" opacity=".8" letter-spacing="10">' + riverLeft + '</text>');
+    p.push('<text x="' + x(6) + '" y="' + (y(4) + 37) + '" text-anchor="middle" font-size="24" font-family="KaiTi,STKaiti,serif" fill="#a47b44" opacity=".8" letter-spacing="10">' + riverRight + '</text>');
 
     p.push('<g id="hint-layer"></g>');
     p.push('<g id="pieces-layer"></g>');
     p.push('<g id="decor-layer"></g>');
     for (var rr = 0; rr < 10; rr++) {
       for (var cc = 0; cc < 9; cc++) {
-        p.push('<circle class="intersection x-hit" data-r="' + rr + '" data-c="' + cc + '" cx="' + x(cc) + '" cy="' + y(rr) + '" r="27"/>');
+        var vr = visualIndex(rr, 10), vc = visualIndex(cc, 9);
+        p.push('<circle class="intersection x-hit" data-r="' + rr + '" data-c="' + cc + '" cx="' + x(vc) + '" cy="' + y(vr) + '" r="27"/>');
       }
     }
     p.push('</svg>');
@@ -1022,6 +1091,7 @@
     var root = $("#board-container");
     root.innerHTML = p.join("");
     root.dataset.kind = "xiangqi";
+    root.dataset.perspective = boardPerspective;
     boardKind = "xiangqi";
     stoneEls = {};
     pieceEls = {};
@@ -1032,7 +1102,7 @@
 
   function renderXiangqi(st) {
     var root = $("#board-container");
-    if (boardKind !== "xiangqi" || !$("#pieces-layer", root)) buildXiangqiBoard();
+    if (boardKind !== "xiangqi" || boardPerspective !== perspectiveKey() || !$("#pieces-layer", root)) buildXiangqiBoard();
     var MX = 48, MY = 50, CELL = 58;
     var layer = $("#pieces-layer", root);
 
@@ -1041,6 +1111,7 @@
       for (var c = 0; c < 9; c++) {
         var piece = st.board[r][c];
         var key = r + "_" + c;
+        var vr = visualIndex(r, 10), vc = visualIndex(c, 9);
         var el = pieceEls[key];
         var sig = piece ? piece.side + piece.type : "";
         if (el && el.dataset.sig !== sig) {
@@ -1052,7 +1123,7 @@
           el = document.createElementNS(SVGNS, "g");
           el.setAttribute("class", "piece");
           el.dataset.sig = sig;
-          var cx = MX + c * CELL, cy = MY + r * CELL;
+          var cx = MX + vc * CELL, cy = MY + vr * CELL;
           el.innerHTML =
             '<circle cx="' + cx + '" cy="' + cy + '" r="25" fill="url(#disc)" stroke="#a97638" stroke-width="1.6" filter="url(#discShadow)"/>' +
             '<circle cx="' + cx + '" cy="' + cy + '" r="21" fill="none" stroke="#c9a46b" stroke-width="1"/>' +
@@ -1075,7 +1146,7 @@
       hintSig = hSig;
       var h = "";
       moves.forEach(function (m) {
-        var px = MX + m.tc * CELL, py = MY + m.tr * CELL;
+        var px = MX + visualIndex(m.tc, 9) * CELL, py = MY + visualIndex(m.tr, 10) * CELL;
         if (!st.board[m.tr][m.tc]) {
           h += '<circle class="legal-dot" cx="' + px + '" cy="' + py + '" r="8" fill="#4e8062" opacity=".55"/>';
         } else {
@@ -1092,10 +1163,10 @@
       decorSig = dSig;
       var d = "";
       if (lmOk) {
-        d += '<circle class="last-marker" cx="' + (MX + lm.tc * CELL) + '" cy="' + (MY + lm.tr * CELL) + '" r="30" fill="none" stroke="#bd924b" stroke-width="2.4" stroke-dasharray="5 4"/>';
+        d += '<circle class="last-marker" cx="' + (MX + visualIndex(lm.tc, 9) * CELL) + '" cy="' + (MY + visualIndex(lm.tr, 10) * CELL) + '" r="30" fill="none" stroke="#bd924b" stroke-width="2.4" stroke-dasharray="5 4"/>';
       }
       if (selOk) {
-        d += '<circle cx="' + (MX + selected.c * CELL) + '" cy="' + (MY + selected.r * CELL) + '" r="30" fill="none" stroke="#d4a447" stroke-width="3.2" opacity=".95"/>';
+        d += '<circle cx="' + (MX + visualIndex(selected.c, 9) * CELL) + '" cy="' + (MY + visualIndex(selected.r, 10) * CELL) + '" r="30" fill="none" stroke="#d4a447" stroke-width="3.2" opacity=".95"/>';
       }
       $("#decor-layer", root).innerHTML = d;
     }
@@ -1300,6 +1371,12 @@
     $("#back-home").addEventListener("click", function () { showHome(true); });
     $("#room-code").addEventListener("click", function () { copyText(currentCode || "", "房间号已复制"); });
     $("#share-btn").addEventListener("click", shareRoom);
+    $("#sound-btn").addEventListener("click", function () {
+      if (!window.ChessSound) return;
+      var on = window.ChessSound.toggle();
+      updateSoundButton();
+      toast(on ? "音效已开启" : "音效已关闭");
+    });
     $("#restart-btn").addEventListener("click", restartGame);
     $("#resign-btn").addEventListener("click", resignGame);
     $("#chat-form").addEventListener("submit", sendChat);
@@ -1366,6 +1443,7 @@
     }
     nickname = sget(KEY_NICK) || "";
     updateNickChip();
+    updateSoundButton();
     bindEvents();
 
     var code = new URLSearchParams(location.search).get("room");
