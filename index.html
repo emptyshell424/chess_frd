@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#faf7f1">
+  <meta name="description" content="弈友 — 和好友在线下五子棋与中国象棋，一键分享房间链接，支持观战。">
+  <title>弈友 · 好友棋局</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23b3402f'/%3E%3Ctext x='32' y='45' font-size='40' text-anchor='middle' fill='white' font-family='serif'%3E%E5%BC%88%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="paper-grain" aria-hidden="true"></div>
+
+  <header class="site-header">
+    <a class="brand" href="./" id="brand-link" aria-label="弈友首页">
+      <span class="brand-mark">弈</span>
+      <span class="brand-name">弈友<small>好友棋局</small></span>
+    </a>
+    <div class="header-actions">
+      <span class="nickname-chip" id="nickname-chip" hidden></span>
+      <button class="icon-btn" id="help-btn" type="button" aria-label="玩法说明" title="玩法说明">
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.6 9a2.5 2.5 0 1 1 3.6 2.2c-.8.5-1.2 1-1.2 1.8"/><path d="M12 17h.01"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- ============ 首页 ============ -->
+  <main class="view" id="home-view">
+    <section class="hero">
+      <div class="hero-seal" aria-hidden="true">弈</div>
+      <p class="eyebrow">随 时 开 局 · 好 友 同 乐</p>
+      <h1>一局之间，<em>好友重逢</em></h1>
+      <p class="hero-sub">五子棋与中国象棋，创建房间、发出链接，朋友点开就能对弈。<br class="desktop-only">想凑热闹？第三位起自动进入观战席。</p>
+
+      <div class="hero-actions">
+        <button class="btn btn-primary btn-lg" id="hero-start" type="button">开始对弈 <span class="arrow">→</span></button>
+        <div class="join-inline">
+          <input id="hero-room-input" maxlength="6" placeholder="输入房间号" autocomplete="off" spellcheck="false" aria-label="房间号">
+          <button class="btn btn-outline" id="hero-join" type="button">加入</button>
+        </div>
+      </div>
+      <p class="hero-hint">无需注册 · 无需下载 · 链接即门票</p>
+    </section>
+
+    <section class="section games-section">
+      <div class="section-head">
+        <h2>选择一盘棋</h2>
+        <span class="section-line"></span>
+      </div>
+      <div class="game-grid">
+        <button class="game-card" type="button" data-game="gomoku">
+          <div class="card-art art-gomoku" aria-hidden="true">
+            <svg viewBox="0 0 200 140">
+              <rect x="18" y="12" width="164" height="116" rx="10" fill="#e7c98f"/>
+              <g stroke="#9a7642" stroke-width="1" opacity=".8">
+                <path d="M40 32V108 M62 32V108 M84 32V108 M106 32V108 M128 32V108 M150 32V108"/>
+                <path d="M40 32H150 M40 54H150 M40 76H150 M40 98H150 M40 108H150"/>
+              </g>
+              <circle cx="84" cy="54" r="10" fill="url(#blackStone)"/>
+              <circle cx="106" cy="54" r="10" fill="#f7f5ef" stroke="#c9c3b6"/>
+              <circle cx="84" cy="76" r="10" fill="#f7f5ef" stroke="#c9c3b6"/>
+              <circle cx="106" cy="76" r="10" fill="url(#blackStone)"/>
+              <circle cx="128" cy="76" r="10" fill="url(#blackStone)"/>
+              <defs><radialGradient id="blackStone" cx="35%" cy="30%"><stop stop-color="#5c5c5c"/><stop offset="1" stop-color="#141414"/></radialGradient></defs>
+            </svg>
+          </div>
+          <div class="card-body">
+            <div class="card-title"><h3>五子棋</h3><span class="tag">15 × 15</span></div>
+            <p>横竖斜先连成五子者胜，简单、痛快、上头。</p>
+            <span class="card-cta">创建房间 <span>→</span></span>
+          </div>
+        </button>
+
+        <button class="game-card" type="button" data-game="xiangqi">
+          <div class="card-art art-xiangqi" aria-hidden="true">
+            <svg viewBox="0 0 200 140">
+              <rect x="22" y="10" width="156" height="120" rx="10" fill="#e7c98f"/>
+              <g stroke="#9a7642" stroke-width="1" opacity=".75">
+                <path d="M36 24V116 M58 24V116 M80 24V116 M102 24V116 M124 24V116 M146 24V116 M168 24V116"/>
+                <path d="M36 24H168 M36 46H168 M36 68H168 M36 90H168 M36 116H168"/>
+                <path d="M80 24L124 68 M124 24L80 68 M80 72L124 116 M124 72L80 116"/>
+              </g>
+              <circle cx="80" cy="46" r="13" fill="#f6e6c4" stroke="#a36b35" stroke-width="1.5"/>
+              <text x="80" y="51" text-anchor="middle" font-size="17" font-family="KaiTi,STKaiti,serif" fill="#a83227">炮</text>
+              <circle cx="124" cy="90" r="13" fill="#f6e6c4" stroke="#a36b35" stroke-width="1.5"/>
+              <text x="124" y="95" text-anchor="middle" font-size="17" font-family="KaiTi,STKaiti,serif" fill="#292929">馬</text>
+              <text x="52" y="60" font-size="11" font-family="KaiTi,serif" fill="#a97b44" letter-spacing="3">楚河</text>
+              <text x="136" y="82" font-size="11" font-family="KaiTi,serif" fill="#a97b44" letter-spacing="3">漢界</text>
+            </svg>
+          </div>
+          <div class="card-body">
+            <div class="card-title"><h3>中国象棋</h3><span class="tag">楚河汉界</span></div>
+            <p>车马炮相士将帅，完整走子规则，鏖战到将杀。</p>
+            <span class="card-cta">创建房间 <span>→</span></span>
+          </div>
+        </button>
+      </div>
+    </section>
+
+    <section class="section feature-section">
+      <div class="feature-grid">
+        <div class="feature">
+          <div class="feature-icon">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.1 0l2-2a5 5 0 0 0-7.1-7.1l-1.1 1.1"/><path d="M14 11a5 5 0 0 0-7.1 0l-2 2A5 5 0 0 0 12 20.1l1.1-1.1"/></svg>
+          </div>
+          <h4>一键分享</h4>
+          <p>房间链接复制即走，朋友点开直接入座。</p>
+        </div>
+        <div class="feature">
+          <div class="feature-icon">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+          </div>
+          <h4>围观助推</h4>
+          <p>第三位起自动观战，棋谱实时同步还能聊天。</p>
+        </div>
+        <div class="feature">
+          <div class="feature-icon">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8v4l3 2"/><circle cx="12" cy="12" r="9"/></svg>
+          </div>
+          <h4>随时续局</h4>
+          <p>关掉页面也不怕，用同一链接回来接着下。</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ============ 房间 ============ -->
+  <main class="view" id="room-view" hidden>
+    <div class="room-topbar">
+      <button class="btn btn-text" id="back-home" type="button">← 返回大厅</button>
+      <div class="room-identity">
+        <span class="room-game-name" id="room-game-name">五子棋</span>
+        <button class="room-code" id="room-code" type="button" title="点击复制房间号">------</button>
+      </div>
+      <button class="btn btn-primary btn-sm" id="share-btn" type="button">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 10.6 6.8-4 M8.6 13.4l6.8 4"/></svg>
+        分享房间
+      </button>
+    </div>
+
+    <div class="room-layout">
+      <section class="board-panel">
+        <div class="players-bar">
+          <div class="player-seat" id="seat-p2">
+            <div class="avatar avatar-dark">?</div>
+            <div class="seat-info"><span class="seat-label">黑方</span><strong class="seat-name">等待加入</strong></div>
+            <span class="turn-dot" hidden></span>
+          </div>
+          <div class="vs-mark">VS</div>
+          <div class="player-seat me" id="seat-p1">
+            <div class="avatar avatar-red">?</div>
+            <div class="seat-info"><span class="seat-label">红方 · 先手</span><strong class="seat-name">等待加入</strong></div>
+            <span class="turn-dot" hidden></span>
+          </div>
+        </div>
+
+        <div class="board-stage" id="board-stage">
+          <div id="board-container"></div>
+          <div class="board-overlay" id="board-overlay" hidden></div>
+        </div>
+
+        <div class="board-footer">
+          <div class="turn-indicator" id="turn-indicator"><span class="pulse"></span> 等待开局</div>
+          <div class="footer-badges">
+            <span class="badge badge-spectator" id="spectator-badge" hidden>观战中</span>
+            <span class="badge badge-sync" id="sync-badge">已同步</span>
+          </div>
+        </div>
+      </section>
+
+      <aside class="side-panel">
+        <div class="panel-card">
+          <div class="panel-head"><h3>对局信息</h3><span class="panel-dot"></span></div>
+          <p class="status-text" id="status-text">正在连接房间…</p>
+          <div class="room-controls" id="room-controls">
+            <button class="btn btn-outline btn-sm" id="restart-btn" type="button">重新开始</button>
+            <button class="btn btn-outline btn-sm btn-danger" id="resign-btn" type="button">认输</button>
+          </div>
+        </div>
+
+        <div class="panel-card moves-card">
+          <div class="panel-head"><h3>棋谱</h3><span class="counter" id="move-count">0 手</span></div>
+          <div class="move-list" id="move-list"><p class="empty-note">落子后这里会记录每一步</p></div>
+        </div>
+
+        <div class="panel-card chat-card">
+          <div class="panel-head"><h3>闲聊</h3><span class="counter" id="chat-count">0 条</span></div>
+          <div class="chat-list" id="chat-list"><p class="empty-note">和大家打个招呼吧</p></div>
+          <form class="chat-form" id="chat-form">
+            <input id="chat-input" maxlength="80" placeholder="说点什么…" autocomplete="off" aria-label="聊天内容">
+            <button class="btn btn-send" type="submit">发送</button>
+          </form>
+        </div>
+      </aside>
+    </div>
+  </main>
+
+  <!-- ============ 弹层 ============ -->
+  <div class="modal" id="name-modal" hidden>
+    <div class="modal-card modal-sm">
+      <div class="modal-seal">弈</div>
+      <h2>先怎么称呼你？</h2>
+      <p>朋友进房间时会看到这个名字，之后也能在右上角修改。</p>
+      <form id="name-form">
+        <input id="name-input" maxlength="12" placeholder="输入昵称（最多 12 字）" autocomplete="off" required>
+        <button class="btn btn-primary btn-block" type="submit">进入棋局</button>
+      </form>
+    </div>
+  </div>
+
+  <div class="modal" id="help-modal" hidden>
+    <div class="modal-card">
+      <button class="modal-close" id="help-close" type="button" aria-label="关闭">×</button>
+      <h2>怎么玩</h2>
+      <div class="help-block">
+        <h4>创建与加入</h4>
+        <p>选择棋类创建房间 → 点「分享房间」把链接发给朋友 → 对方打开链接自动入座。前两位是玩家，之后打开链接的人是观战者。</p>
+      </div>
+      <div class="help-block">
+        <h4>五子棋</h4>
+        <p>黑棋先手，横、竖、斜任意方向先连成五子获胜。无禁手，轻松开局。</p>
+      </div>
+      <div class="help-block">
+        <h4>中国象棋</h4>
+        <p>红方先手。完整实现车马炮、相士将帅、兵卒过河与九宫规则，含送将过滤、将杀与困毙判定；同列无遮挡时可将帅对面（飞将）。</p>
+      </div>
+      <div class="help-block">
+        <h4>观战与续局</h4>
+        <p>观战者可以实时看棋、看棋谱并在侧栏聊天，但不能落子。刷新页面或稍后再打开同一链接，棋局状态和身份都会恢复。</p>
+      </div>
+      <button class="btn btn-primary btn-block" id="help-ok" type="button">知道了</button>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" hidden></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-cloud-sdk@dev/lib/index.global.js"></script>
+  <script src="js/config.js"></script>
+  <script src="js/gomoku.js"></script>
+  <script src="js/xiangqi.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
