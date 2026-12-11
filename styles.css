@@ -265,6 +265,9 @@ a { color: inherit; text-decoration: none; }
 }
 .player-seat.is-turn { border-color: #d9b26c; background: #fdf7e9; box-shadow: 0 0 0 3px rgba(194, 151, 76, .1); }
 .player-seat.me { border-color: #e2c8bd; }
+.player-seat.is-away { opacity: .62; }
+.player-seat.is-away .seat-name { text-decoration: none; color: var(--muted); }
+.player-seat.is-away .avatar { filter: grayscale(.55); }
 .avatar {
   flex: 0 0 auto;
   width: 38px; height: 38px; border-radius: 50%;
@@ -347,7 +350,7 @@ a { color: inherit; text-decoration: none; }
 .chat-msg span { color: var(--ink-soft); word-break: break-word; }
 .chat-msg.sys { color: var(--muted); font-style: italic; }
 .chat-form { display: flex; gap: 7px; }
-.chat-form input { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; outline: none; font-size: 12px; background: #fff; }
+.chat-form input { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; outline: none; font-size: 13px; background: #fff; }
 .chat-form input:focus { border-color: #d9b8a8; box-shadow: 0 0 0 3px rgba(178, 60, 44, .07); }
 .btn-send { padding: 8px 12px; font-size: 12px; background: var(--ink); color: #fff; border-radius: 8px; }
 
@@ -385,6 +388,13 @@ a { color: inherit; text-decoration: none; }
 .help-block h4 { margin: 0 0 4px; font-size: 14px; font-family: var(--serif); }
 .help-block p { margin: 0; font-size: 12.5px; color: var(--ink-soft); line-height: 1.75; }
 #help-ok { margin-top: 16px; }
+
+/* 确认弹层 */
+.confirm-actions { display: flex; gap: 10px; justify-content: center; }
+.confirm-actions .btn { flex: 1 1 0; min-width: 0; }
+#confirm-modal .modal-card { max-width: 380px; text-align: center; }
+#confirm-modal .modal-card h2 { font-size: 21px; }
+#confirm-modal .modal-card > p { margin: 0 0 20px; }
 
 .toast {
   position: fixed; left: 50%; bottom: 30px; transform: translateX(-50%);
@@ -432,4 +442,21 @@ a { color: inherit; text-decoration: none; }
   .side-panel { grid-template-columns: 1fr; }
   .desktop-only { display: none; }
   .move-list, .chat-list { max-height: 150px; }
+}
+
+/* ============ 移动端输入框（>=16px 避免 iOS 自动缩放） ============ */
+@media (max-width: 640px) {
+  .join-inline input,
+  .chat-form input,
+  .modal-card input { font-size: 16px; }
+}
+
+/* ============ 尊重系统「减少动态效果」 ============ */
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after {
+    animation-duration: .001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .001ms !important;
+  }
 }

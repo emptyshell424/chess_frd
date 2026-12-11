@@ -7,19 +7,54 @@
   var KEY_PID = "yiyou_player_id";
   var KEY_NICK = "yiyou_nickname";
 
+  var POLL_MS = 900;          // 房间状态轮询间隔
+  var REQ_TIMEOUT_MS = 8000;  // 单次请求超时，防止轮询标志永久卡死
+  var HEARTBEAT_MS = 6000;    // 玩家座位心跳间隔
+  var SEAT_TTL_MS = 25000;    // 超过该时长无心跳，座位视为空位可被接管
+  var MAX_HISTORY = 200;
+  var MAX_CHAT = 60;
+  var SVGNS = "http://www.w3.org/2000/svg";
+
   var playerId = "";
   var nickname = "";
   var currentCode = null;
   var currentState = null;
   var role = "spectator";
   var selected = null;
+
   var pollTimer = null;
-  var polling = false;
+  var heartbeatTimer = null;
+  var inflightToken = -1;   // 正在进行的轮询所属房间令牌
+  var roomToken = 0;        // 每次进出房间自增，用于丢弃过期异步响应
+
   var pendingNameAction = null;
   var renameMode = false;
   var toastTimer = null;
 
+  // 增量渲染缓存
+  var boardKind = null;
+  var stoneEls = {};
+  var pieceEls = {};
+  var hintSig = "";
+  var decorSig = "";
+  var hitPlayable = null;
+  var movesSig = "";
+  var chatSig = "";
+  var seatSig = "";
+
   /* ---------------- 工具 ---------------- */
+
+  function isInt(n) {
+    return typeof n === "number" && isFinite(n) && Math.floor(n) === n;
+  }
+
+  function sget(k) {
+    try { return localStorage.getItem(k); } catch (e) { return null; }
+  }
+
+  function sset(k, v) {
+    try { localStorage.setItem(k, v); return true; } catch (e) { return false; }
+  }
 
   function genId() {
     try {
@@ -34,12 +69,20 @@
     var buf = new Uint32Array(6);
     if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(buf);
     for (var i = 0; i < 6; i++) {
-      out += chars[(buf[i] || Math.floor(Math.random() * chars.length)) % chars.length];
+      out += chars[buf[i] % chars.length];
     }
     return out;
   }
 
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  function withTimeout(promise, ms) {
+    return new Promise(function (resolve, reject) {
+      var timer = setTimeout(function () { reject(new Error("请求超时")); }, ms);
+      promise.then(function (v) { clearTimeout(timer); resolve(v); },
+                   function (e) { clearTimeout(timer); reject(e); });
+    });
+  }
 
   function toast(msg, isError) {
     var el = $("#toast");
@@ -84,6 +127,12 @@
     document.body.removeChild(ta);
   }
 
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, function (m) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m];
+    });
+  }
+
   function checkCloud() {
     if (!window.CLOUD_READY || !window.cloud) {
       toast("连接组件未能加载，请刷新页面重试", true);
@@ -95,19 +144,54 @@
   function gameName(game) { return game === "xiangqi" ? "中国象棋" : "五子棋"; }
 
   function colLetter(c) { return String.fromCharCode(65 + c); }
-
   function gomokuCoord(c, r) { return colLetter(c) + (r + 1); }
-
   function xiangqiCoord(c, r) { return colLetter(c) + (10 - r); }
+
+  function confirmAction(title, text, okLabel) {
+    return new Promise(function (resolve) {
+      var modal = $("#confirm-modal");
+      var okBtn = $("#confirm-ok");
+      var cancelBtn = $("#confirm-cancel");
+      $("#confirm-title").textContent = title;
+      $("#confirm-text").textContent = text;
+      okBtn.textContent = okLabel || "确定";
+      modal.hidden = false;
+
+      function done(v) {
+        modal.hidden = true;
+        okBtn.removeEventListener("click", onOk);
+        cancelBtn.removeEventListener("click", onCancel);
+        modal.removeEventListener("click", onBackdrop);
+        document.removeEventListener("keydown", onKey);
+        resolve(v);
+      }
+      function onOk() { done(true); }
+      function onCancel() { done(false); }
+      function onBackdrop(e) { if (e.target === modal) done(false); }
+      function onKey(e) { if (e.key === "Escape") done(false); }
+
+      okBtn.addEventListener("click", onOk);
+      cancelBtn.addEventListener("click", onCancel);
+      modal.addEventListener("click", onBackdrop);
+      document.addEventListener("keydown", onKey);
+      okBtn.focus();
+    });
+  }
 
   /* ---------------- 视图与身份 ---------------- */
 
   function showHome(push) {
     stopPoll();
+    stopHeartbeat();
+    roomToken++;
     currentCode = null;
     currentState = null;
     selected = null;
     role = "spectator";
+    resetBoard();
+    movesSig = "";
+    chatSig = "";
+    seatSig = "";
     $("#room-view").hidden = true;
     $("#home-view").hidden = false;
     if (push) history.pushState({ code: null }, "", appUrl(null));
@@ -143,11 +227,11 @@
 
   function submitName(e) {
     e.preventDefault();
-    var val = $("#name-input").value.trim();
+    var val = $("#name-input").value.trim().slice(0, 12);
     if (!val) return;
     var wasRename = renameMode;
     nickname = val;
-    localStorage.setItem(KEY_NICK, nickname);
+    sset(KEY_NICK, nickname);
     updateNickChip();
     $("#name-modal").hidden = true;
     renameMode = false;
@@ -156,26 +240,321 @@
 
     if (wasRename && currentState && currentCode) {
       mutate(function (st) {
-        if (st.players && st.players[role] && st.players[role].id === playerId) {
-          st.players[role].name = nickname;
-          return true;
-        }
-        return false;
+        var mine = myRoleIn(st);
+        if (!mine || !st.players[mine]) return false;
+        st.players[mine].name = nickname;
+        return true;
       }).catch(function () {});
     }
     if (act) act();
   }
 
+  /* ---------------- 状态校验 ---------------- */
+
+  // 房间状态完全来自可被任意客户端写入的数据库，读取时必须校验结构，
+  // 否则畸形数据会直接抛异常导致整个房间无法渲染。
+  function normalizeState(raw, fallbackGame) {
+    if (!raw || typeof raw !== "object") return null;
+
+    var game = raw.game === "xiangqi" || raw.game === "gomoku"
+      ? raw.game
+      : (fallbackGame === "xiangqi" ? "xiangqi" : (fallbackGame === "gomoku" ? "gomoku" : null));
+    if (!game) return null;
+
+    var rows = game === "xiangqi" ? Xiangqi.ROWS : Gomoku.SIZE;
+    var cols = game === "xiangqi" ? Xiangqi.COLS : Gomoku.SIZE;
+
+    if (!Array.isArray(raw.board) || raw.board.length !== rows) return null;
+    var board = [];
+    for (var r = 0; r < rows; r++) {
+      var srcRow = raw.board[r];
+      if (!Array.isArray(srcRow) || srcRow.length !== cols) return null;
+      var row = new Array(cols);
+      for (var c = 0; c < cols; c++) {
+        var v = srcRow[c];
+        if (game === "gomoku") {
+          if (v !== 0 && v !== 1 && v !== 2) return null;
+          row[c] = v;
+        } else {
+          if (v === null) { row[c] = null; continue; }
+          if (!v || typeof v !== "object") return null;
+          if (v.side !== Xiangqi.RED && v.side !== Xiangqi.BLACK) return null;
+          if (typeof v.type !== "string" || !Xiangqi.NAMES[v.side] || !Xiangqi.NAMES[v.side][v.type]) return null;
+          row[c] = { side: v.side, type: v.type };
+        }
+      }
+      board.push(row);
+    }
+
+    var status = raw.status === "waiting" || raw.status === "playing" || raw.status === "finished"
+      ? raw.status : "waiting";
+
+    var winner = null;
+    if (game === "gomoku" && (raw.winner === 1 || raw.winner === 2)) winner = raw.winner;
+    if (game === "xiangqi" && (raw.winner === Xiangqi.RED || raw.winner === Xiangqi.BLACK)) winner = raw.winner;
+
+    var turn;
+    if (game === "gomoku") turn = raw.turn === 2 ? 2 : 1;
+    else turn = raw.turn === Xiangqi.BLACK ? Xiangqi.BLACK : Xiangqi.RED;
+
+    var players = { p1: null, p2: null };
+    ["p1", "p2"].forEach(function (k) {
+      var p = raw.players && raw.players[k];
+      if (p && typeof p === "object" && typeof p.id === "string" && p.id) {
+        players[k] = {
+          id: p.id,
+          name: (typeof p.name === "string" && p.name ? p.name : "棋友").slice(0, 12),
+          seen: isInt(p.seen) ? p.seen : 0
+        };
+      }
+    });
+
+    var history = [];
+    if (Array.isArray(raw.history)) {
+      for (var i = 0; i < raw.history.length && history.length < MAX_HISTORY; i++) {
+        var h = raw.history[i];
+        if (h && typeof h === "object" && typeof h.text === "string") {
+          history.push({ by: h.by === "p2" ? "p2" : "p1", text: h.text.slice(0, 40) });
+        }
+      }
+    }
+
+    var chat = [];
+    if (Array.isArray(raw.chat)) {
+      for (var j = raw.chat.length - 1; j >= 0 && chat.length < MAX_CHAT; j--) {
+        var m = raw.chat[j];
+        if (m && typeof m === "object" && typeof m.text === "string") {
+          chat.unshift({
+            by: m.by === "sys" ? "sys" : (m.by === "p1" || m.by === "p2" ? m.by : "spectator"),
+            name: typeof m.name === "string" ? m.name.slice(0, 12) : "",
+            text: m.text.slice(0, 80),
+            at: isInt(m.at) ? m.at : 0
+          });
+        }
+      }
+    }
+
+    var lastMove = null;
+    if (raw.lastMove && typeof raw.lastMove === "object") {
+      if (game === "gomoku" && isInt(raw.lastMove.r) && isInt(raw.lastMove.c)) {
+        lastMove = { r: raw.lastMove.r, c: raw.lastMove.c };
+      } else if (game === "xiangqi" && isInt(raw.lastMove.fr) && isInt(raw.lastMove.fc) &&
+                 isInt(raw.lastMove.tr) && isInt(raw.lastMove.tc)) {
+        lastMove = { fr: raw.lastMove.fr, fc: raw.lastMove.fc, tr: raw.lastMove.tr, tc: raw.lastMove.tc };
+      }
+    }
+
+    return {
+      game: game,
+      board: board,
+      turn: turn,
+      status: status,
+      winner: winner,
+      endReason: typeof raw.endReason === "string" ? raw.endReason : null,
+      lastMove: lastMove,
+      moveCount: isInt(raw.moveCount) && raw.moveCount >= 0 ? raw.moveCount : history.length,
+      history: history,
+      chat: chat,
+      players: players,
+      version: 0,
+      createdAt: typeof raw.createdAt === "string" ? raw.createdAt : new Date().toISOString(),
+      updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : new Date().toISOString()
+    };
+  }
+
   /* ---------------- 数据库 ---------------- */
 
-  function fetchRoom() {
-    return cloud.database.from("rooms").select("*").eq("code", currentCode).maybeSingle()
-      .then(function (res) {
-        if (res.error) throw res.error;
-        if (res.data && res.data.state && !res.data.state.game) res.data.state.game = res.data.game;
-        return res.data;
-      });
+  function fetchRoom(code) {
+    var c = code || currentCode;
+    var token = roomToken;
+    if (!c) return Promise.resolve(null);
+    var req = cloud.database.from("rooms").select("*").eq("code", c).maybeSingle();
+    return withTimeout(req, REQ_TIMEOUT_MS).then(function (res) {
+      if (res.error) throw res.error;
+      if (token !== roomToken) return null;              // 已切换房间，丢弃过期响应
+      if (!res.data || !res.data.state) return null;
+      var st = normalizeState(res.data.state, res.data.game);
+      if (!st) throw new Error("房间数据已损坏");
+      st.version = isInt(res.data.version) ? res.data.version : 0;
+      return st;
+    });
   }
+
+  // 乐观并发更新：失败自动重试，避免两人同时落子互相覆盖
+  function mutate(fn) {
+    var code = currentCode;
+    var token = roomToken;
+    var attempt = 0;
+    if (!code) return Promise.reject(new Error("不在房间中"));
+
+    function run() {
+      return fetchRoom(code).then(function (st) {
+        if (!st) throw new Error("房间不存在或已被清理");
+        if (token !== roomToken) throw new Error("已离开房间");
+        var next = JSON.parse(JSON.stringify(st));
+        var changed = fn(next);
+        if (changed === false) return next;
+        next.version = st.version + 1;
+        next.updatedAt = new Date().toISOString();
+        return cloud.database.from("rooms")
+          .update({ state: next, version: next.version, updated_at: next.updatedAt })
+          .eq("code", code)
+          .eq("version", st.version)
+          .select()
+          .then(function (upd) {
+            if (upd.error) throw upd.error;
+            if (upd.data && upd.data.length) {
+              if (token === roomToken) currentState = next;
+              return next;
+            }
+            if (attempt >= 5) throw new Error("房间繁忙，请稍后重试");
+            attempt++;
+            return sleep(120 + attempt * 90).then(run);
+          });
+      });
+    }
+    return run();
+  }
+
+  /* ---------------- 座位 ---------------- */
+
+  function seatAlive(seat) {
+    if (!seat || !seat.id) return false;
+    if (!seat.seen) return true;                       // 兼容没有心跳字段的旧房间
+    return Date.now() - seat.seen < SEAT_TTL_MS;
+  }
+
+  // 以 playerId 为准判断实际占有的座位，不依赖可能过期的本地 role 变量
+  function myRoleIn(st) {
+    if (!st || !st.players) return null;
+    if (st.players.p1 && st.players.p1.id === playerId) return "p1";
+    if (st.players.p2 && st.players.p2.id === playerId) return "p2";
+    return null;
+  }
+
+  function freeRoleIn(st) {
+    if (!st || !st.players) return null;
+    if (!seatAlive(st.players.p1)) return "p1";
+    if (!seatAlive(st.players.p2)) return "p2";
+    return null;
+  }
+
+  function syncMySeat() {
+    var st = currentState;
+    if (!st) return Promise.resolve(false);
+
+    var mine = myRoleIn(st);
+    if (mine) { role = mine; return afterSeat(st); }
+
+    var free = freeRoleIn(st);
+    if (!free) { role = "spectator"; return afterSeat(st); }
+
+    return mutate(function (s) {
+      if (freeRoleIn(s) !== free) return false;        // 座位刚被别人抢占
+      s.players[free] = { id: playerId, name: nickname, seen: Date.now() };
+      return true;
+    }).then(function (s) {
+      role = myRoleIn(s) || "spectator";
+      if (role === "spectator") toast("座位刚被占用，你现在进入观战席");
+      return afterSeat(s);
+    });
+  }
+
+  function afterSeat(st) {
+    currentState = st;
+    if (st.status === "waiting" && seatAlive(st.players.p1) && seatAlive(st.players.p2)) {
+      return mutate(function (s) {
+        if (s.status !== "waiting") return false;
+        s.status = "playing";
+        s.chat = (s.chat || []).concat([{ by: "sys", text: "对局开始，执先手方请落子。", at: Date.now() }]);
+        return true;
+      }).then(function (s) { currentState = s; return true; });
+    }
+    return Promise.resolve(true);
+  }
+
+  function touchSeat() {
+    if (!currentCode || !currentState) return;
+    var mine = myRoleIn(currentState);
+    if (!mine) return;
+    mutate(function (st) {
+      if (myRoleIn(st) !== mine) return false;
+      var seat = st.players[mine];
+      if (!seat) return false;
+      var now = Date.now();
+      if (seat.seen && now - seat.seen < HEARTBEAT_MS / 2) return false;
+      seat.seen = now;
+      return true;
+    }).catch(function () {});
+  }
+
+  function startHeartbeat() {
+    stopHeartbeat();
+    heartbeatTimer = setInterval(touchSeat, HEARTBEAT_MS);
+    touchSeat();
+  }
+
+  function stopHeartbeat() {
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+    heartbeatTimer = null;
+  }
+
+  /* ---------------- 轮询 ---------------- */
+
+  function startPoll() {
+    stopPoll();
+    pollTimer = setInterval(poll, POLL_MS);
+    poll();
+  }
+
+  function stopPoll() {
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = null;
+    inflightToken = -1;
+  }
+
+  function poll() {
+    if (!currentCode || inflightToken === roomToken) return;
+    var token = roomToken;
+    inflightToken = token;
+    fetchRoom(currentCode).then(function (st) {
+      if (token !== roomToken) return;
+      if (!st) { setSync(false); return; }
+      var cur = currentState;
+      // 版本号更低的响应是过期数据，直接丢弃，避免界面状态回滚
+      if (cur && st.version < cur.version) { setSync(true); return; }
+      var changed = !cur ||
+        st.version !== cur.version ||
+        JSON.stringify(st) !== JSON.stringify(cur);
+      if (changed) {
+        currentState = st;
+        renderRoom();
+      } else if (seatLivenessSig(st) !== seatSig) {
+        renderSeats(st);                              // 状态未变但有人离线/上线
+      }
+      setSync(true);
+    }).catch(function () {
+      if (token === roomToken) setSync(false);
+    }).then(function () {
+      if (inflightToken === token) inflightToken = -1;
+    });
+  }
+
+  // 座位在线状态由时间决定，需要独立于状态版本刷新
+  function seatLivenessSig(st) {
+    if (!st || !st.players) return "";
+    var a = seatAlive(st.players.p1) ? 1 : 0;
+    var b = seatAlive(st.players.p2) ? 1 : 0;
+    return a + "" + b + (myRoleIn(st) || "s");
+  }
+
+  function setSync(ok) {
+    var el = $("#sync-badge");
+    el.textContent = ok ? "已同步" : "连接中断";
+    el.className = "badge badge-sync" + (ok ? "" : " error");
+  }
+
+  /* ---------------- 房间 ---------------- */
 
   function initialState(game) {
     var base = game === "xiangqi" ? Xiangqi.createState() : Gomoku.createState();
@@ -185,6 +564,7 @@
       turn: base.turn,
       status: "waiting",
       winner: null,
+      endReason: null,
       lastMove: null,
       moveCount: 0,
       history: [],
@@ -196,54 +576,13 @@
     };
   }
 
-  // 乐观并发更新：失败自动重试，避免两人同时落子互相覆盖
-  function mutate(fn) {
-    var attempt, i;
-    var run = function () {
-      return fetchRoom().then(function (res) {
-        if (!res || !res.state) throw new Error("房间不存在或已被清理");
-        var next = JSON.parse(JSON.stringify(res.state));
-        if (!next.game) next.game = res.game;
-        var changed = fn(next, res);
-        if (changed === false) return next;
-        next.version = (res.version || 0) + 1;
-        next.updatedAt = new Date().toISOString();
-        return cloud.database.from("rooms")
-          .update({ state: next, version: next.version, updated_at: next.updatedAt })
-          .eq("code", currentCode)
-          .eq("version", res.version)
-          .select()
-          .then(function (upd) {
-            if (upd.error) throw upd.error;
-            if (upd.data && upd.data.length) {
-              currentState = next;
-              return next;
-            }
-            if (attempt >= 5) throw new Error("房间繁忙，请稍后重试");
-            return sleep(120 + attempt * 90).then(function () { attempt++; return run(); });
-          });
-      });
-    };
-    attempt = 0;
-    return run();
-  }
-
-  function roleInState(st) {
-    if (!st || !st.players) return "spectator";
-    if (st.players.p1 && st.players.p1.id === playerId) return "p1";
-    if (st.players.p2 && st.players.p2.id === playerId) return "p2";
-    if (!st.players.p1) return "p1";
-    if (!st.players.p2) return "p2";
-    return "spectator";
-  }
-
   function createRoom(game) {
     if (!checkCloud()) return;
     var tries = 0;
     function attempt() {
       var code = genCode();
       var st = initialState(game);
-      st.players.p1 = { id: playerId, name: nickname };
+      st.players.p1 = { id: playerId, name: nickname, seen: Date.now() };
       return cloud.database.from("rooms")
         .insert({ code: code, game: game, state: st, version: 0 })
         .select()
@@ -266,132 +605,119 @@
     if (!checkCloud()) return;
     code = String(code || "").trim().toUpperCase();
     if (!/^[A-Z0-9]{6}$/.test(code)) { toast("房间号应为 6 位字母或数字", true); return; }
+
+    stopPoll();
+    stopHeartbeat();
+    roomToken++;
+    var token = roomToken;
+
     currentCode = code;
+    currentState = null;
     selected = null;
     role = "spectator";
+    resetBoard();
+    movesSig = "";
+    chatSig = "";
+    seatSig = "";
+
     $("#room-code").textContent = code;
     $("#home-view").hidden = true;
     $("#room-view").hidden = false;
     $("#status-text").textContent = "正在连接房间…";
     if (push) history.pushState({ code: code }, "", appUrl(code));
 
-    fetchRoom().then(function (res) {
-      if (!res || !res.state) {
+    fetchRoom(code).then(function (st) {
+      if (token !== roomToken) return null;
+      if (!st) {
         toast("没找到这个房间，检查一下房间号？", true);
         showHome(true);
         return null;
       }
-      currentState = res.state;
-      $("#room-game-name").textContent = gameName(currentState.game);
+      currentState = st;
+      $("#room-game-name").textContent = gameName(st.game);
       return syncMySeat();
     }).then(function (ok) {
-      if (!ok) return;
+      if (token !== roomToken || !ok) return;
       renderRoom();
       startPoll();
+      startHeartbeat();
     }).catch(function (e) {
+      if (token !== roomToken) return;
       console.error("open room failed", e && e.message);
-      toast("连接房间失败，请刷新重试", true);
+      toast(e.message || "连接房间失败，请刷新重试", true);
+      showHome(true);
     });
-  }
-
-  function syncMySeat() {
-    var myRole = roleInState(currentState);
-    var chain = Promise.resolve(currentState);
-    if (myRole !== "spectator" && !currentState.players[myRole]) {
-      chain = mutate(function (st) {
-        if (st.players[myRole]) return false;
-        st.players[myRole] = { id: playerId, name: nickname };
-        return true;
-      });
-    }
-    return chain.then(function (st) {
-      currentState = st;
-      if (st.status === "waiting" && st.players.p1 && st.players.p2) {
-        return mutate(function (s) {
-          if (s.status !== "waiting") return false;
-          s.status = "playing";
-          s.chat = (s.chat || []).concat([{ by: "sys", text: "对局开始，执先手方请落子。", at: Date.now() }]);
-          return true;
-        });
-      }
-      return currentState;
-    }).then(function (st) {
-      currentState = st;
-      return true;
-    });
-  }
-
-  function startPoll() {
-    stopPoll();
-    pollTimer = setInterval(poll, 900);
-    poll();
-  }
-
-  function stopPoll() {
-    if (pollTimer) clearInterval(pollTimer);
-    pollTimer = null;
-  }
-
-  function poll() {
-    if (!currentCode || polling) return;
-    polling = true;
-    fetchRoom().then(function (res) {
-      if (!res || !res.state) {
-        setSync(false);
-        return;
-      }
-      var changed = !currentState ||
-        res.version !== currentState.version ||
-        JSON.stringify(res.state) !== JSON.stringify(currentState);
-      if (changed) {
-        currentState = res.state;
-        renderRoom();
-      }
-      setSync(true);
-    }).catch(function () { setSync(false); })
-      .then(function () { polling = false; });
-  }
-
-  function setSync(ok) {
-    var el = $("#sync-badge");
-    el.textContent = ok ? "已同步" : "连接中断";
-    el.className = "badge badge-sync" + (ok ? "" : " error");
   }
 
   /* ---------------- 渲染 ---------------- */
 
-  function renderRoom() {
-    if (!currentState) return;
-    var st = currentState;
-    var game = st.game;
-    role = roleInState(st);
-    var isPlayer = role !== "spectator";
+  function outcomeOf(st) {
+    var key = null;
+    if (st.winner !== null && st.winner !== undefined) {
+      key = st.game === "xiangqi"
+        ? (st.winner === Xiangqi.RED ? "p1" : "p2")
+        : (st.winner === 1 ? "p1" : "p2");
+    }
+    var reason = "";
+    if (st.endReason === "checkmate") reason = "绝杀";
+    else if (st.endReason === "stalemate") reason = "困毙";
+    else if (st.endReason === "resign") reason = "认输";
+    else if (st.endReason === "draw") reason = "棋盘已满";
+    else if (st.endReason === "win") reason = "五连";
+    return { key: key, reason: reason };
+  }
 
-    // 座位
+  function safeCount(n) {
+    var v = parseInt(n, 10);
+    return isFinite(v) && v > 0 ? v : 0;
+  }
+
+  // 座位区单独渲染：座位是否离线由时间决定，状态未变化时也需要刷新
+  function renderSeats(st) {
+    if (!st) return;
+    var game = st.game;
+    var myRole = myRoleIn(st) || "spectator";
+    var isPlayer = myRole !== "spectator";
     var p1 = st.players && st.players.p1;
     var p2 = st.players && st.players.p2;
     var labels = game === "xiangqi"
       ? { p1: "红方 · 先手", p2: "黑方" }
       : { p1: "黑棋 · 先手", p2: "白棋" };
 
-    setSeat("#seat-p1", p1, labels.p1, game === "xiangqi" ? "red" : "dark", st, "p1", role);
-    setSeat("#seat-p2", p2, labels.p2, game === "xiangqi" ? "dark" : "light", st, "p2", role);
+    setSeat("#seat-p1", p1, labels.p1, game === "xiangqi" ? "red" : "dark", st, "p1", myRole);
+    setSeat("#seat-p2", p2, labels.p2, game === "xiangqi" ? "dark" : "light", st, "p2", myRole);
 
     $("#spectator-badge").hidden = isPlayer;
     $("#room-controls").hidden = !isPlayer;
     $("#resign-btn").hidden = !isPlayer || st.status !== "playing";
+    seatSig = seatLivenessSig(st);
+  }
 
-    // 状态与回合
+  function renderRoom() {
+    if (!currentState) return;
+    var st = currentState;
+    var game = st.game;
+    role = myRoleIn(st) || "spectator";
+    var isPlayer = role !== "spectator";
+
+    var p1 = st.players && st.players.p1;
+    var p2 = st.players && st.players.p2;
+    var labels = game === "xiangqi"
+      ? { p1: "红方 · 先手", p2: "黑方" }
+      : { p1: "黑棋 · 先手", p2: "白棋" };
+
+    renderSeats(st);
+
+    var moveCount = safeCount(st.moveCount);
     var turnLabel = "";
     if (st.status === "waiting") {
       turnLabel = "等待对手加入";
       $("#status-text").textContent = p1 && p2 ? "即将开始…" : "把房间链接发给朋友，对方打开即可入座。";
     } else if (st.status === "finished") {
-      var winnerKey = game === "xiangqi"
-        ? (st.winner === Xiangqi.RED ? "p1" : "p2")
-        : (st.winner === 1 ? "p1" : "p2");
-      turnLabel = "对局结束 · " + labels[winnerKey] + "获胜";
-      $("#status-text").textContent = "本局共 " + (st.moveCount || 0) + " 手。可以再来一局。";
+      var oc = outcomeOf(st);
+      turnLabel = oc.key ? "对局结束 · " + labels[oc.key] + "获胜" : "对局结束 · 平局";
+      $("#status-text").textContent = "本局共 " + moveCount + " 手" +
+        (oc.reason ? "，" + oc.reason : "") + "。可以再来一局。";
     } else {
       var sideKey = game === "xiangqi"
         ? (st.turn === Xiangqi.RED ? "p1" : "p2")
@@ -403,7 +729,6 @@
     }
     $("#turn-indicator").innerHTML = '<span class="pulse"></span> ' + escapeHtml(turnLabel);
 
-    // 棋盘
     if (game === "xiangqi") renderXiangqi(st);
     else renderGomoku(st);
 
@@ -419,11 +744,13 @@
     var labelEl = $(".seat-label", el);
     var dot = $(".turn-dot", el);
 
+    var alive = seatAlive(player);
     avatar.className = "avatar avatar-" + avatarKind;
     avatar.textContent = player && player.name ? player.name.slice(0, 1) : "?";
-    nameEl.textContent = player ? player.name : "等待加入";
+    nameEl.textContent = player ? (alive ? player.name : player.name + "（已离开）") : "等待加入";
     labelEl.textContent = label;
     el.classList.toggle("me", seatKey === myRole);
+    el.classList.toggle("is-away", !!player && !alive);
     var active = false;
     if (st.status === "playing") {
       active = st.game === "xiangqi"
@@ -434,29 +761,26 @@
     dot.hidden = !active;
   }
 
-  function escapeHtml(s) {
-    return String(s).replace(/[&<>"']/g, function (m) {
-      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m];
-    });
-  }
-
   function renderOverlay(st, isPlayer) {
     var ov = $("#board-overlay");
     var html = "";
+    var moveCount = safeCount(st.moveCount);
     if (st.status === "waiting") {
       html = '<div class="overlay-card"><div class="overlay-seal">待</div>' +
         '<h3>等待对手入座</h3>' +
         '<p>房间号 <strong>' + escapeHtml(currentCode) + '</strong><br>把链接发给朋友，对方点开就能开局。</p>' +
         '<button class="btn btn-primary btn-sm" data-act="share">复制邀请链接</button></div>';
     } else if (st.status === "finished") {
-      var game = st.game;
-      var winnerKey = game === "xiangqi"
-        ? (st.winner === Xiangqi.RED ? "p1" : "p2")
-        : (st.winner === 1 ? "p1" : "p2");
-      var label = game === "xiangqi" ? (winnerKey === "p1" ? "红方" : "黑方") : (winnerKey === "p1" ? "黑棋" : "白棋");
-      html = '<div class="overlay-card"><div class="overlay-seal">胜</div>' +
-        '<h3>' + label + '获胜</h3>' +
-        '<p>共 ' + (st.moveCount || 0) + ' 手 · 好棋！</p>' +
+      var oc = outcomeOf(st);
+      var side = oc.key
+        ? (st.game === "xiangqi"
+            ? (oc.key === "p1" ? "红方" : "黑方")
+            : (oc.key === "p1" ? "黑棋" : "白棋")) + "获胜"
+        : "平局";
+      html = '<div class="overlay-card"><div class="overlay-seal">' + (oc.key ? "胜" : "和") + '</div>' +
+        '<h3>' + side + '</h3>' +
+        '<p>共 ' + escapeHtml(String(moveCount)) + ' 手' +
+        (oc.reason ? " · " + escapeHtml(oc.reason) : "") + ' · 好棋！</p>' +
         (isPlayer ? '<button class="btn btn-primary btn-sm" data-act="restart">再来一局</button>' : '') +
         '<button class="btn btn-outline btn-sm" data-act="home">返回大厅</button></div>';
     }
@@ -464,63 +788,90 @@
     ov.hidden = !html;
   }
 
+  // 内容未变化时不重建 DOM，并保留用户当前的滚动位置
+  function renderList(list, sig, build) {
+    if (list.dataset.sig === sig) return;
+    list.dataset.sig = sig;
+    var nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 48;
+    var prevTop = list.scrollTop;
+    list.innerHTML = "";
+    build();
+    list.scrollTop = nearBottom ? list.scrollHeight : prevTop;
+  }
+
   function renderMoves(st) {
     var list = $("#move-list");
-    list.innerHTML = "";
     var history = st.history || [];
     $("#move-count").textContent = history.length + " 手";
-    if (!history.length) {
-      list.innerHTML = '<p class="empty-note">落子后这里会记录每一步</p>';
-      return;
-    }
-    history.forEach(function (m, i) {
-      var row = document.createElement("div");
-      row.className = "move-row";
-      var idx = document.createElement("span");
-      idx.className = "move-index";
-      idx.textContent = (i + 1) + ".";
-      var side = document.createElement("span");
-      side.className = "move-side " + (m.by === "p1" ? "p1" : "p2");
-      var player = st.players && st.players[m.by];
-      side.textContent = player && player.name ? player.name : (m.by === "p1" ? "先手" : "后手");
-      var txt = document.createElement("span");
-      txt.className = "move-text";
-      txt.textContent = m.text;
-      row.appendChild(idx); row.appendChild(side); row.appendChild(txt);
-      list.appendChild(row);
+    var names = st.players
+      ? [st.players.p1 && st.players.p1.name, st.players.p2 && st.players.p2.name]
+      : [];
+    var sig = JSON.stringify(history) + JSON.stringify(names);
+    renderList(list, sig, function () {
+      if (!history.length) {
+        list.innerHTML = '<p class="empty-note">落子后这里会记录每一步</p>';
+        return;
+      }
+      history.forEach(function (m, i) {
+        var row = document.createElement("div");
+        row.className = "move-row";
+        var idx = document.createElement("span");
+        idx.className = "move-index";
+        idx.textContent = (i + 1) + ".";
+        var side = document.createElement("span");
+        side.className = "move-side " + (m.by === "p1" ? "p1" : "p2");
+        var player = st.players && st.players[m.by];
+        side.textContent = player && player.name ? player.name : (m.by === "p1" ? "先手" : "后手");
+        var txt = document.createElement("span");
+        txt.className = "move-text";
+        txt.textContent = m.text;
+        row.appendChild(idx); row.appendChild(side); row.appendChild(txt);
+        list.appendChild(row);
+      });
     });
-    list.scrollTop = list.scrollHeight;
   }
 
   function renderChat(st) {
     var list = $("#chat-list");
-    list.innerHTML = "";
     var chat = st.chat || [];
     $("#chat-count").textContent = chat.length + " 条";
-    if (!chat.length) {
-      list.innerHTML = '<p class="empty-note">和大家打个招呼吧</p>';
-      return;
-    }
-    chat.slice(-40).forEach(function (m) {
-      var row = document.createElement("div");
-      row.className = "chat-msg" + (m.by === "sys" ? " sys" : "");
-      if (m.by === "sys") {
-        row.textContent = "· " + m.text;
-      } else {
-        var strong = document.createElement("strong");
-        strong.textContent = m.name ? m.name + "：" : "棋友：";
-        var span = document.createElement("span");
-        span.textContent = m.text;
-        row.appendChild(strong); row.appendChild(span);
+    var sig = JSON.stringify(chat);
+    renderList(list, sig, function () {
+      if (!chat.length) {
+        list.innerHTML = '<p class="empty-note">和大家打个招呼吧</p>';
+        return;
       }
-      list.appendChild(row);
+      chat.slice(-40).forEach(function (m) {
+        var row = document.createElement("div");
+        row.className = "chat-msg" + (m.by === "sys" ? " sys" : "");
+        if (m.by === "sys") {
+          row.textContent = "· " + m.text;
+        } else {
+          var strong = document.createElement("strong");
+          strong.textContent = m.name ? m.name + "：" : "棋友：";
+          var span = document.createElement("span");
+          span.textContent = m.text;
+          row.appendChild(strong); row.appendChild(span);
+        }
+        list.appendChild(row);
+      });
     });
-    list.scrollTop = list.scrollHeight;
   }
 
-  /* ---------------- 棋盘绘制：五子棋 ---------------- */
+  /* ---------------- 棋盘：增量渲染 ---------------- */
 
-  function renderGomoku(st) {
+  function resetBoard() {
+    boardKind = null;
+    stoneEls = {};
+    pieceEls = {};
+    hintSig = "";
+    decorSig = "";
+    hitPlayable = null;
+    var root = $("#board-container");
+    if (root) { root.innerHTML = ""; root.dataset.kind = ""; }
+  }
+
+  function buildGomokuBoard() {
     var PAD = 30, SIZE = 15, span = 540, cell = span / (SIZE - 1);
     var parts = [];
     parts.push('<svg viewBox="0 0 600 600" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="五子棋棋盘">');
@@ -545,30 +896,76 @@
       parts.push('<circle cx="' + (PAD + p[1] * cell).toFixed(2) + '" cy="' + (PAD + p[0] * cell).toFixed(2) + '" r="4" fill="#6d4d28" opacity=".8"/>');
     });
 
-    var canPlay = role !== "spectator" && st.status === "playing" &&
-      (st.game === "gomoku" ? (st.turn === (role === "p1" ? 1 : 2)) : false);
-    var myColor = role === "p1" ? 1 : 2;
+    parts.push('<g id="stones-layer"></g>');
+    parts.push('<g id="decor-layer"></g>');
+    parts.push('<g id="ghost-layer"></g>');
+    for (var rr = 0; rr < SIZE; rr++) {
+      for (var cc = 0; cc < SIZE; cc++) {
+        parts.push('<circle class="intersection" data-r="' + rr + '" data-c="' + cc + '" cx="' + (PAD + cc * cell).toFixed(2) + '" cy="' + (PAD + rr * cell).toFixed(2) + '" r="18"/>');
+      }
+    }
+    parts.push('</svg>');
+
+    var root = $("#board-container");
+    root.innerHTML = parts.join("");
+    root.dataset.kind = "gomoku";
+    boardKind = "gomoku";
+    stoneEls = {};
+    pieceEls = {};
+    hintSig = "";
+    decorSig = "";
+    hitPlayable = null;
+  }
+
+  function renderGomoku(st) {
+    var root = $("#board-container");
+    if (boardKind !== "gomoku" || !$("#stones-layer", root)) buildGomokuBoard();
+    var PAD = 30, SIZE = 15, cell = 540 / (SIZE - 1);
+    var layer = $("#stones-layer", root);
+
+    // 逐格 diff：只有新增的棋子才带落子动画，已存在的棋子保持不动
     for (var r = 0; r < SIZE; r++) {
       for (var c = 0; c < SIZE; c++) {
         var v = st.board[r][c];
+        var key = r + "_" + c;
+        var el = stoneEls[key];
         if (v) {
-          var cx = (PAD + c * cell).toFixed(2), cy = (PAD + r * cell).toFixed(2);
-          parts.push('<circle class="stone" cx="' + cx + '" cy="' + cy + '" r="15.6" fill="url(#bStone)" filter="url(#stoneShadow)"/>'.replace("bStone", v === 1 ? "bStone" : "wStone"));
-          if (st.lastMove && st.lastMove.r === r && st.lastMove.c === c) {
-            parts.push('<circle class="last-marker" cx="' + cx + '" cy="' + cy + '" r="7" fill="none" stroke="' + (v === 1 ? "#d9a86a" : "#a84134") + '" stroke-width="2"/>');
+          if (!el) {
+            el = document.createElementNS(SVGNS, "circle");
+            el.setAttribute("class", "stone");
+            el.setAttribute("cx", (PAD + c * cell).toFixed(2));
+            el.setAttribute("cy", (PAD + r * cell).toFixed(2));
+            el.setAttribute("r", "15.6");
+            el.setAttribute("filter", "url(#stoneShadow)");
+            layer.appendChild(el);
+            stoneEls[key] = el;
           }
+          var fill = v === 1 ? "url(#bStone)" : "url(#wStone)";
+          if (el.getAttribute("fill") !== fill) el.setAttribute("fill", fill);
+        } else if (el) {
+          if (el.parentNode) el.parentNode.removeChild(el);
+          delete stoneEls[key];
         }
       }
     }
 
-    parts.push('<g id="ghost-layer"></g>');
-    for (var rr = 0; rr < SIZE; rr++) {
-      for (var cc = 0; cc < SIZE; cc++) {
-        parts.push('<circle class="intersection' + (canPlay ? ' clickable' : '') + '" data-r="' + rr + '" data-c="' + cc + '" cx="' + (PAD + cc * cell).toFixed(2) + '" cy="' + (PAD + rr * cell).toFixed(2) + '" r="18"/>');
-      }
+    // 最后一手标记：签名不变则不重建，避免聊天等无关变化触发重绘
+    var lm = st.lastMove;
+    var lmOk = !!lm && st.board[lm.r] && st.board[lm.r][lm.c];
+    var sig = lmOk ? lm.r + "_" + lm.c + "_" + st.board[lm.r][lm.c] : "";
+    if (sig !== decorSig) {
+      decorSig = sig;
+      $("#decor-layer", root).innerHTML = lmOk
+        ? '<circle class="last-marker" cx="' + (PAD + lm.c * cell).toFixed(2) + '" cy="' + (PAD + lm.r * cell).toFixed(2) + '" r="7" fill="none" stroke="' +
+          (st.board[lm.r][lm.c] === 1 ? "#d9a86a" : "#a84134") + '" stroke-width="2"/>'
+        : "";
     }
-    parts.push('</svg>');
-    $("#board-container").innerHTML = parts.join("");
+
+    var canPlay = role !== "spectator" && st.status === "playing" && st.turn === (role === "p1" ? 1 : 2);
+    if (canPlay !== hitPlayable) {
+      hitPlayable = canPlay;
+      $$(".intersection", root).forEach(function (n) { n.classList.toggle("clickable", canPlay); });
+    }
   }
 
   function drawGhost(r, c) {
@@ -579,9 +976,7 @@
     layer.innerHTML = '<circle cx="' + (PAD + c * cell).toFixed(2) + '" cy="' + (PAD + r * cell).toFixed(2) + '" r="15" fill="' + fill + '" opacity=".42" pointer-events="none"/>';
   }
 
-  /* ---------------- 棋盘绘制：中国象棋 ---------------- */
-
-  function renderXiangqi(st) {
+  function buildXiangqiBoard() {
     var MX = 48, MY = 50, CELL = 58;
     var x = function (c) { return MX + c * CELL; };
     var y = function (r) { return MY + r * CELL; };
@@ -608,55 +1003,107 @@
       }
     }
     p.push('<rect x="' + MX + '" y="' + MY + '" width="' + (8 * CELL) + '" height="' + (9 * CELL) + '" fill="none" stroke="#6d4a27" stroke-width="2"/>');
-    [[0, 4], [7, 11]].forEach(function (q) {
-      p.push('<path d="M' + x(3) + ' ' + y(q[0]) + 'L' + x(5) + ' ' + y(q[1]) + ' M' + x(5) + ' ' + y(q[0]) + 'L' + x(3) + ' ' + y(q[1]) + '" stroke="#7c5730" stroke-width="1.15" opacity=".9"/>');
+    [[0, 2], [7, 9]].forEach(function (q) {
+      p.push('<path d="M' + x(3) + ' ' + y(q[0]) + 'L' + x(5) + ' ' + y(q[1]) + ' M' + x(5) + ' ' + y(q[0]) + 'L' + x(3) + ' ' + y(q[1]) + '" stroke="#7c5730" stroke-width="1.15" opacity=".9" fill="none"/>');
     });
     p.push('<text x="' + x(2) + '" y="' + (y(4) + 37) + '" text-anchor="middle" font-size="24" font-family="KaiTi,STKaiti,serif" fill="#a47b44" opacity=".8" letter-spacing="10">楚河</text>');
     p.push('<text x="' + x(6) + '" y="' + (y(4) + 37) + '" text-anchor="middle" font-size="24" font-family="KaiTi,STKaiti,serif" fill="#a47b44" opacity=".8" letter-spacing="10">漢界</text>');
 
-    var canPlay = role !== "spectator" && st.status === "playing" &&
-      st.turn === Xiangqi.roleSide(role);
-    var side = Xiangqi.roleSide(role);
-
-    // 合法落点提示
-    if (canPlay && selected) {
-      Xiangqi.movesFrom(st.board, side, selected.r, selected.c).forEach(function (m) {
-        if (!st.board[m.tr][m.tc]) {
-          p.push('<circle class="legal-dot" cx="' + x(m.tc) + '" cy="' + y(m.tr) + '" r="8" fill="#4e8062" opacity=".55"/>');
-        } else {
-          p.push('<circle class="legal-dot" cx="' + x(m.tc) + '" cy="' + y(m.tr) + '" r="28" fill="none" stroke="#b23c2c" stroke-width="2.6" opacity=".8"/>');
-        }
-      });
-    }
-
-    // 棋子
-    for (var r = 0; r < 10; r++) {
-      for (var c = 0; c < 9; c++) {
-        var piece = st.board[r][c];
-        if (!piece) continue;
-        var isSel = selected && selected.r === r && selected.c === c;
-        var isLast = st.lastMove && st.lastMove.tr === r && st.lastMove.tc === c;
-        if (isLast) {
-          p.push('<circle class="last-marker" cx="' + x(c) + '" cy="' + y(r) + '" r="30" fill="none" stroke="#bd924b" stroke-width="2.4" stroke-dasharray="5 4"/>');
-        }
-        if (isSel) {
-          p.push('<circle cx="' + x(c) + '" cy="' + y(r) + '" r="30" fill="none" stroke="#d4a447" stroke-width="3.2" opacity=".95"/>');
-        }
-        p.push('<circle cx="' + x(c) + '" cy="' + y(r) + '" r="25" fill="url(#disc)" stroke="#a97638" stroke-width="1.6" filter="url(#discShadow)"/>');
-        p.push('<circle cx="' + x(c) + '" cy="' + y(r) + '" r="21" fill="none" stroke="#c9a46b" stroke-width="1"/>');
-        var color = piece.side === Xiangqi.RED ? "#b23c2c" : "#2c2a28";
-        p.push('<text x="' + x(c) + '" y="' + (y(r) + 9) + '" text-anchor="middle" font-size="27" font-weight="700" font-family="KaiTi,STKaiti,STSong,serif" fill="' + color + '">' + Xiangqi.NAMES[piece.side][piece.type] + '</text>');
-      }
-    }
-
-    // 命中层
+    p.push('<g id="hint-layer"></g>');
+    p.push('<g id="pieces-layer"></g>');
+    p.push('<g id="decor-layer"></g>');
     for (var rr = 0; rr < 10; rr++) {
       for (var cc = 0; cc < 9; cc++) {
-        p.push('<circle class="intersection x-hit' + (canPlay ? ' clickable' : '') + '" data-r="' + rr + '" data-c="' + cc + '" cx="' + x(cc) + '" cy="' + y(rr) + '" r="27"/>');
+        p.push('<circle class="intersection x-hit" data-r="' + rr + '" data-c="' + cc + '" cx="' + x(cc) + '" cy="' + y(rr) + '" r="27"/>');
       }
     }
     p.push('</svg>');
-    $("#board-container").innerHTML = p.join("");
+
+    var root = $("#board-container");
+    root.innerHTML = p.join("");
+    root.dataset.kind = "xiangqi";
+    boardKind = "xiangqi";
+    stoneEls = {};
+    pieceEls = {};
+    hintSig = "";
+    decorSig = "";
+    hitPlayable = null;
+  }
+
+  function renderXiangqi(st) {
+    var root = $("#board-container");
+    if (boardKind !== "xiangqi" || !$("#pieces-layer", root)) buildXiangqiBoard();
+    var MX = 48, MY = 50, CELL = 58;
+    var layer = $("#pieces-layer", root);
+
+    // 逐格 diff：只有变化的格子才重建棋子节点
+    for (var r = 0; r < 10; r++) {
+      for (var c = 0; c < 9; c++) {
+        var piece = st.board[r][c];
+        var key = r + "_" + c;
+        var el = pieceEls[key];
+        var sig = piece ? piece.side + piece.type : "";
+        if (el && el.dataset.sig !== sig) {
+          if (el.parentNode) el.parentNode.removeChild(el);
+          delete pieceEls[key];
+          el = null;
+        }
+        if (piece && !el) {
+          el = document.createElementNS(SVGNS, "g");
+          el.setAttribute("class", "piece");
+          el.dataset.sig = sig;
+          var cx = MX + c * CELL, cy = MY + r * CELL;
+          el.innerHTML =
+            '<circle cx="' + cx + '" cy="' + cy + '" r="25" fill="url(#disc)" stroke="#a97638" stroke-width="1.6" filter="url(#discShadow)"/>' +
+            '<circle cx="' + cx + '" cy="' + cy + '" r="21" fill="none" stroke="#c9a46b" stroke-width="1"/>' +
+            '<text x="' + cx + '" y="' + (cy + 9) + '" text-anchor="middle" font-size="27" font-weight="700" font-family="KaiTi,STKaiti,STSong,serif" fill="' +
+            (piece.side === Xiangqi.RED ? "#b23c2c" : "#2c2a28") + '">' + Xiangqi.NAMES[piece.side][piece.type] + '</text>';
+          layer.appendChild(el);
+          pieceEls[key] = el;
+        }
+      }
+    }
+
+    var side = Xiangqi.roleSide(role);
+    var canPlay = role !== "spectator" && st.status === "playing" && st.turn === side;
+    var selPiece = selected && st.board[selected.r] && st.board[selected.r][selected.c];
+    var selOk = !!selPiece && selPiece.side === side;
+    var moves = (canPlay && selOk) ? Xiangqi.movesFrom(st.board, side, selected.r, selected.c) : [];
+
+    var hSig = JSON.stringify(moves);
+    if (hSig !== hintSig) {
+      hintSig = hSig;
+      var h = "";
+      moves.forEach(function (m) {
+        var px = MX + m.tc * CELL, py = MY + m.tr * CELL;
+        if (!st.board[m.tr][m.tc]) {
+          h += '<circle class="legal-dot" cx="' + px + '" cy="' + py + '" r="8" fill="#4e8062" opacity=".55"/>';
+        } else {
+          h += '<circle class="legal-dot" cx="' + px + '" cy="' + py + '" r="28" fill="none" stroke="#b23c2c" stroke-width="2.6" opacity=".8"/>';
+        }
+      });
+      $("#hint-layer", root).innerHTML = h;
+    }
+
+    var lm = st.lastMove;
+    var lmOk = !!lm && st.board[lm.tr] && st.board[lm.tr][lm.tc];
+    var dSig = JSON.stringify([selOk ? [selected.r, selected.c] : null, lmOk ? [lm.tr, lm.tc] : null]);
+    if (dSig !== decorSig) {
+      decorSig = dSig;
+      var d = "";
+      if (lmOk) {
+        d += '<circle class="last-marker" cx="' + (MX + lm.tc * CELL) + '" cy="' + (MY + lm.tr * CELL) + '" r="30" fill="none" stroke="#bd924b" stroke-width="2.4" stroke-dasharray="5 4"/>';
+      }
+      if (selOk) {
+        d += '<circle cx="' + (MX + selected.c * CELL) + '" cy="' + (MY + selected.r * CELL) + '" r="30" fill="none" stroke="#d4a447" stroke-width="3.2" opacity=".95"/>';
+      }
+      $("#decor-layer", root).innerHTML = d;
+    }
+
+    if (canPlay !== hitPlayable) {
+      hitPlayable = canPlay;
+      $$(".intersection", root).forEach(function (n) { n.classList.toggle("clickable", canPlay); });
+    }
   }
 
   /* ---------------- 落子 ---------------- */
@@ -676,33 +1123,42 @@
     var side = Xiangqi.roleSide(role);
     if (currentState.turn !== side) { toast("还没轮到你走棋"); return; }
     var piece = currentState.board[r][c];
+
+    // 再次点击已选中的棋子可以取消选择
+    if (selected && selected.r === r && selected.c === c) {
+      selected = null;
+      renderRoom();
+      return;
+    }
+
     if (selected) {
       var move = Xiangqi.movesFrom(currentState.board, side, selected.r, selected.c).find(function (m) {
         return m.tr === r && m.tc === c;
       });
       if (move) {
-        doXiangqiMove(move);
         selected = null;
+        doXiangqiMove(move);
         return;
       }
     }
     if (piece && piece.side === side) {
       selected = { r: r, c: c };
-      renderRoom();
     } else {
       selected = null;
-      renderRoom();
     }
+    renderRoom();
   }
 
   function doGomokuMove(r, c) {
     var applied = false;
-    var label = "";
     mutate(function (st) {
-      applied = Gomoku.applyMove(st, r, c, role);
+      var mine = myRoleIn(st);
+      if (!mine || st.game !== "gomoku") return false;
+      applied = Gomoku.applyMove(st, r, c, mine);
       if (!applied) return false;
-      label = Gomoku.colorName(Gomoku.roleColor(role)) + " · " + gomokuCoord(c, r);
-      st.history = (st.history || []).concat([{ by: role, text: label }]);
+      var label = Gomoku.colorName(Gomoku.roleColor(mine)) + " · " + gomokuCoord(c, r);
+      st.history = (st.history || []).concat([{ by: mine, text: label }]);
+      if (st.history.length > MAX_HISTORY) st.history = st.history.slice(-MAX_HISTORY);
       return true;
     }).then(function () {
       if (!applied) toast("这一步走不了", true);
@@ -712,16 +1168,18 @@
 
   function doXiangqiMove(move) {
     var applied = false;
-    var label = "";
     mutate(function (st) {
+      var mine = myRoleIn(st);
+      if (!mine || st.game !== "xiangqi") return false;
       var mover = st.board[move.fr][move.fc];
       if (!mover) return false;
       var side = mover.side;
-      applied = Xiangqi.applyMove(st, move, role);
+      applied = Xiangqi.applyMove(st, move, mine);
       if (!applied) return false;
-      label = Xiangqi.sideName(side) + " " + Xiangqi.pieceName(mover) + " " +
+      var label = Xiangqi.sideName(side) + " " + Xiangqi.pieceName(mover) + " " +
         xiangqiCoord(move.fc, move.fr) + "→" + xiangqiCoord(move.tc, move.tr);
-      st.history = (st.history || []).concat([{ by: role, text: label }]);
+      st.history = (st.history || []).concat([{ by: mine, text: label }]);
+      if (st.history.length > MAX_HISTORY) st.history = st.history.slice(-MAX_HISTORY);
       return true;
     }).then(function () {
       if (!applied) toast("这一步不符合规则", true);
@@ -730,44 +1188,82 @@
   }
 
   function restartGame() {
-    if (!currentState) return;
-    mutate(function (st) {
-      var fresh = initialState(st.game);
-      st.board = fresh.board;
-      st.turn = fresh.turn;
-      st.status = "playing";
-      st.winner = null;
-      st.lastMove = null;
-      st.moveCount = 0;
-      st.history = [];
-      st.chat = (st.chat || []).concat([{ by: "sys", text: "新的一局开始，请落子。", at: Date.now() }]);
-      return true;
-    }).then(function () { selected = null; renderRoom(); toast("已开始新的一局"); })
-      .catch(function (e) { toast(e.message || "重开失败", true); });
+    if (!currentState || !currentCode) return;
+    var mine = myRoleIn(currentState);
+    if (!mine) { toast("只有对局双方可以重开", true); return; }
+    if (!seatAlive(currentState.players.p1) || !seatAlive(currentState.players.p2)) {
+      toast("需要双方都在场才能重开", true);
+      return;
+    }
+    if (currentState.status === "waiting") { toast("对局尚未开始", true); return; }
+
+    var playing = currentState.status === "playing";
+    confirmAction(
+      playing ? "放弃当前对局？" : "再来一局？",
+      playing ? "当前对局尚未结束，重开将丢弃现有棋局。" : "将开始新的一局。",
+      "重开"
+    ).then(function (ok) {
+      if (!ok) return;
+      mutate(function (st) {
+        if (myRoleIn(st) !== mine) return false;
+        if (st.status === "waiting") return false;
+        if (!seatAlive(st.players.p1) || !seatAlive(st.players.p2)) return false;
+        var fresh = initialState(st.game);
+        st.board = fresh.board;
+        st.turn = fresh.turn;
+        st.status = "playing";
+        st.winner = null;
+        st.endReason = null;
+        st.lastMove = null;
+        st.moveCount = 0;
+        st.history = [];
+        st.chat = (st.chat || []).concat([{ by: "sys", text: "新的一局开始，请落子。", at: Date.now() }]);
+        return true;
+      }).then(function () {
+        selected = null;
+        renderRoom();
+        toast("已开始新的一局");
+      }).catch(function (e) { toast(e.message || "重开失败", true); });
+    });
   }
 
   function resignGame() {
-    if (!currentState) return;
-    mutate(function (st) {
-      if (st.status !== "playing") return false;
-      st.status = "finished";
-      st.winner = st.game === "xiangqi"
-        ? (role === "p1" ? Xiangqi.BLACK : Xiangqi.RED)
-        : (role === "p1" ? 2 : 1);
-      st.chat = (st.chat || []).concat([{ by: "sys", text: (st.players[role] ? st.players[role].name : "一方") + "认输，对局结束。", at: Date.now() }]);
-      return true;
-    }).then(function () { renderRoom(); })
-      .catch(function (e) { toast(e.message || "操作失败", true); });
+    if (!currentState || !currentCode) return;
+    var mine = myRoleIn(currentState);
+    if (!mine) { toast("只有对局双方可以认输", true); return; }
+    if (currentState.status !== "playing") { toast("当前没有进行中的对局", true); return; }
+
+    confirmAction("确认认输？", "认输后本局立即结束，对方获胜。", "认输").then(function (ok) {
+      if (!ok) return;
+      mutate(function (st) {
+        if (myRoleIn(st) !== mine) return false;
+        if (st.status !== "playing") return false;
+        st.status = "finished";
+        st.winner = st.game === "xiangqi"
+          ? (mine === "p1" ? Xiangqi.BLACK : Xiangqi.RED)
+          : (mine === "p1" ? 2 : 1);
+        st.endReason = "resign";
+        var who = st.players[mine] && st.players[mine].name ? st.players[mine].name : "一方";
+        st.chat = (st.chat || []).concat([{ by: "sys", text: who + "认输，对局结束。", at: Date.now() }]);
+        return true;
+      }).then(function () { renderRoom(); })
+        .catch(function (e) { toast(e.message || "操作失败", true); });
+    });
   }
 
   function sendChat(e) {
     e.preventDefault();
     var input = $("#chat-input");
-    var text = input.value.trim();
+    var text = input.value.trim().slice(0, 80);
     if (!text) return;
     mutate(function (st) {
-      st.chat = (st.chat || []).concat([{ by: role, name: nickname, text: text, at: Date.now() }]);
-      if (st.chat.length > 60) st.chat = st.chat.slice(-60);
+      st.chat = (st.chat || []).concat([{
+        by: myRoleIn(st) || "spectator",
+        name: nickname,
+        text: text,
+        at: Date.now()
+      }]);
+      if (st.chat.length > MAX_CHAT) st.chat = st.chat.slice(-MAX_CHAT);
       return true;
     }).then(function () { input.value = ""; renderRoom(); })
       .catch(function () { toast("发送失败，请重试", true); });
@@ -850,7 +1346,11 @@
     var title = "来和我下一局" + gameName(currentState ? currentState.game : "gomoku");
     if (navigator.share) {
       navigator.share({ title: title, text: "点开链接加入棋局，房间号 " + currentCode, url: url })
-        .catch(function () { copyText(url, "链接已复制，发给朋友吧"); });
+        .catch(function (err) {
+          // 用户主动取消分享不算失败，不应再提示「已复制」
+          if (err && err.name === "AbortError") return;
+          copyText(url, "链接已复制，发给朋友吧");
+        });
       return;
     }
     copyText(url, "链接已复制，发给朋友吧");
@@ -859,9 +1359,12 @@
   /* ---------------- 启动 ---------------- */
 
   function init() {
-    playerId = localStorage.getItem(KEY_PID) || genId();
-    localStorage.setItem(KEY_PID, playerId);
-    nickname = localStorage.getItem(KEY_NICK) || "";
+    playerId = sget(KEY_PID);
+    if (!playerId) {
+      playerId = genId();
+      sset(KEY_PID, playerId);
+    }
+    nickname = sget(KEY_NICK) || "";
     updateNickChip();
     bindEvents();
 

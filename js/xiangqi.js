@@ -35,15 +35,28 @@
     });
   }
 
+  function isInt(n) {
+    return typeof n === "number" && isFinite(n) && Math.floor(n) === n;
+  }
+
+  function isRole(role) {
+    return role === "p1" || role === "p2";
+  }
+
   function createState() {
     return {
       board: createBoard(),
       turn: RED,
       status: "waiting",
       winner: null,
+      endReason: null,
       lastMove: null,
       moveCount: 0
     };
+  }
+
+  function cloneState(state) {
+    return JSON.parse(JSON.stringify(state));
   }
 
   function inBoard(r, c) {
@@ -214,20 +227,25 @@
   }
 
   function applyMove(state, m, role) {
-    var side = role === "p1" ? RED : BLACK;
+    if (!state || !Array.isArray(state.board) || !m) return false;
     if (state.status !== "playing") return false;
+    if (!isRole(role)) return false;
+    var side = role === "p1" ? RED : BLACK;
     if (state.turn !== side) return false;
+    if (!isInt(m.fr) || !isInt(m.fc) || !isInt(m.tr) || !isInt(m.tc)) return false;
     if (!isLegalMove(state.board, side, m.fr, m.fc, m.tr, m.tc)) return false;
 
     state.board[m.tr][m.tc] = state.board[m.fr][m.fc];
     state.board[m.fr][m.fc] = null;
     state.lastMove = { fr: m.fr, fc: m.fc, tr: m.tr, tc: m.tc };
-    state.moveCount++;
+    state.moveCount = (state.moveCount || 0) + 1;
 
     var next = side === RED ? BLACK : RED;
     if (legalMoves(state.board, next).length === 0) {
       state.status = "finished";
       state.winner = side;
+      // 被将军且无解为将杀，否则为困毙
+      state.endReason = inCheck(state.board, next) ? "checkmate" : "stalemate";
     } else {
       state.turn = next;
     }
@@ -253,6 +271,7 @@
     BLACK: BLACK,
     NAMES: NAMES,
     createState: createState,
+    cloneState: cloneState,
     cloneBoard: cloneBoard,
     legalMoves: legalMoves,
     movesFrom: movesFrom,

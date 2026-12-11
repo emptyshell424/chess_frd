@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#faf7f1">
   <meta name="description" content="弈友 — 和好友在线下五子棋与中国象棋，一键分享房间链接，支持观战。">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' https://qijuw.app.workbuddy.host https://www.workbuddy.cn; object-src 'none'; base-uri 'self'; form-action 'self'">
   <title>弈友 · 好友棋局</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23b3402f'/%3E%3Ctext x='32' y='45' font-size='40' text-anchor='middle' fill='white' font-family='serif'%3E%E5%BC%88%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="styles.css">
@@ -172,7 +173,7 @@
       <aside class="side-panel">
         <div class="panel-card">
           <div class="panel-head"><h3>对局信息</h3><span class="panel-dot"></span></div>
-          <p class="status-text" id="status-text">正在连接房间…</p>
+          <p class="status-text" id="status-text" aria-live="polite">正在连接房间…</p>
           <div class="room-controls" id="room-controls">
             <button class="btn btn-outline btn-sm" id="restart-btn" type="button">重新开始</button>
             <button class="btn btn-outline btn-sm btn-danger" id="resign-btn" type="button">认输</button>
@@ -233,9 +234,20 @@
     </div>
   </div>
 
-  <div class="toast" id="toast" hidden></div>
+  <div class="modal" id="confirm-modal" hidden>
+    <div class="modal-card modal-sm" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-text">
+      <h2 id="confirm-title">确认操作</h2>
+      <p id="confirm-text"></p>
+      <div class="confirm-actions">
+        <button class="btn btn-outline" id="confirm-cancel" type="button">取消</button>
+        <button class="btn btn-primary" id="confirm-ok" type="button">确定</button>
+      </div>
+    </div>
+  </div>
 
-  <script src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-cloud-sdk@dev/lib/index.global.js"></script>
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-cloud-sdk@0.1.4/lib/index.global.js" integrity="sha384-6yxnkOdsYedUWX/Z+ulluqqMcfvl4EimVdKA7jFGD8P8a6yUWNPqK+du0PSKiGWJ" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
   <script src="js/config.js"></script>
   <script src="js/gomoku.js"></script>
   <script src="js/xiangqi.js"></script>
