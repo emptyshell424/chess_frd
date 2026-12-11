@@ -1,8 +1,8 @@
 (function () {
   var publicConfig = {
-    endpoint: "https://qijuw.app.workbuddy.host",
+    endpoint: "https://qijuchess.app.workbuddy.host",
     oauthRelayBaseUrl: "https://www.workbuddy.cn/v2/as/genie-baas/oauth",
-    publishableKey: "wbpk_NFOJ2IoBsUhSJKjmDcDAI6_btGk1evO5HNget7zV2rlFaw5hdaNNrFN"
+    publishableKey: "wbpk_KDKk4uRjJ2aHHZx1E52Ci9_W2gLQv3avWCiSnTN0DW2XFarKNUVcU3A"
   };
 
   if (!window.WorkBuddyCloud || typeof window.WorkBuddyCloud.createWorkBuddyCloud !== "function") {
